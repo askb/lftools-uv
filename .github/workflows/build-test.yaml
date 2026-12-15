@@ -23,6 +23,8 @@ on:
       - '**'
       - '!.github/**'
       - '!.*'
+      # A change to this workflow must run it
+      - '.github/workflows/build-test.yaml'
 
 concurrency:
   group: "${{ github.workflow }}-${{ github.ref }}"
@@ -40,10 +42,6 @@ jobs:
     # yamllint disable-line rule:line-length
     uses: lfreleng-actions/python-workflows/.github/workflows/build-test.yaml@38afcb6376322b18cba0940bda12cc0a8e6c3a16  # v0.8.6
     with:
-      # Preserve the current behaviour: monitor egress (audit) rather than
-      # enforce a block-mode allow-list. Switching to 'block' is a possible
-      # follow-up once the allow-list is validated against this build.
-      harden_runner_egress: 'audit'
       # Build through tox, whose 'build' environment adds the 'pinned'
       # extra from uv.lock to the sdist and wheel.
       tox_build: true

@@ -29,6 +29,11 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  # Harden-runner egress allow-list for the caller-owned publish jobs below.
+  # yamllint disable-line rule:line-length
+  HARDEN_RUNNER_ALLOWLIST: 'lfreleng-actions//.github/harden-runner/lfreleng-actions/allow_list.txt@92d676d006ece545f46a3ce022d13c5da01e36a7'  # v0.23.3
+
 jobs:
   release:
     name: 'Build/Test/Release'
@@ -40,10 +45,6 @@ jobs:
     # yamllint disable-line rule:line-length
     uses: lfreleng-actions/python-workflows/.github/workflows/build-test-release.yaml@38afcb6376322b18cba0940bda12cc0a8e6c3a16  # v0.8.6
     with:
-      # Preserve the current behaviour: monitor egress (audit) rather than
-      # enforce a block-mode allow-list. Switching to 'block' is a possible
-      # follow-up once the allow-list is validated against this pipeline.
-      harden_runner_egress: 'audit'
       # Build through tox, whose 'build' environment adds the 'pinned'
       # extra from uv.lock to the sdist and wheel.
       tox_build: true
@@ -64,11 +65,18 @@ jobs:
       id-token: write  # Mandatory for trusted publishing (auto mode)
     timeout-minutes: 5
     steps:
-      # Harden the runner used by this workflow
-      # yamllint disable-line rule:line-length
-      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+      - name: 'Load egress allow-list (block mode)'
+        # yamllint disable-line rule:line-length
+        uses: lfreleng-actions/harden-runner-block-action@65ff87957e1cac2de3203a85dbb07c31810321cb  # v0.16.4
         with:
-          egress-policy: 'audit'
+          config: ${{ env.HARDEN_RUNNER_ALLOWLIST }}
+      - name: 'Harden runner (block)'
+        # yamllint disable-line rule:line-length
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: 'block'
+          allowed-endpoints: >
+            ${{ env.CONNECTION_ALLOW_LIST }}
 
       - name: 'Test PyPI publishing'
         # yamllint disable-line rule:line-length
@@ -96,11 +104,18 @@ jobs:
       id-token: write  # Trusted publishing (auto mode) and attestations
     timeout-minutes: 5
     steps:
-      # Harden the runner used by this workflow
-      # yamllint disable-line rule:line-length
-      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+      - name: 'Load egress allow-list (block mode)'
+        # yamllint disable-line rule:line-length
+        uses: lfreleng-actions/harden-runner-block-action@65ff87957e1cac2de3203a85dbb07c31810321cb  # v0.16.4
         with:
-          egress-policy: 'audit'
+          config: ${{ env.HARDEN_RUNNER_ALLOWLIST }}
+      - name: 'Harden runner (block)'
+        # yamllint disable-line rule:line-length
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: 'block'
+          allowed-endpoints: >
+            ${{ env.CONNECTION_ALLOW_LIST }}
 
       - name: 'PyPI release'
         # yamllint disable-line rule:line-length
