@@ -1,0 +1,17 @@
+<stagingProfileRepository>
+    <profileId>1234567890abcd</profileId>
+    <profileName>org.example</profileName>
+    <profileType>repository</profileType>
+    <repositoryId>test-release-repo</repositoryId>
+    <type>closed</type>
+    <policy>release</policy>
+    <userId>user</userId>
+    <userAgent>lftools-uv</userAgent>
+    <ipAddress>127.0.0.1</ipAddress>
+    <repositoryURI>http://nexus.localhost/content/repositories/test-release-repo</repositoryURI>
+    <created>2021-01-01T01:01:00.000Z</created>
+    <updated>2021-01-01T01:01:03.000Z</updated>
+    <description>Closed by lftools-uv.</description>
+    <notifications>0</notifications>
+    <transitioning>true</transitioning>
+</stagingProfileRepository>

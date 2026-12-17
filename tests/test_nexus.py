@@ -123,6 +123,97 @@ def test_release_staging_repos_all_released(datafiles, responses, mocker, nexus2
     assert not [call for call in responses.calls if call.request.method == "POST"]
 
 
+@pytest.mark.xfail(strict=True, reason="release does not yet wait for a running promotion")
+@pytest.mark.datafiles(os.path.join(FIXTURE_DIR, "nexus"))
+def test_release_staging_repos_waits_when_transitioning(
+    datafiles, responses, mocker, nexus2_obj_create, mock_get_credentials
+):
+    """A repository Nexus is already releasing is waited on, not promoted again."""
+    os.chdir(str(datafiles))
+    responses.assert_all_requests_are_fired = False
+    baseurl = "http://nexus.localhost/service/local"
+    repo = "test-release-repo"
+    activity_url = f"{baseurl}/staging/repository/{repo}/activity"
+
+    mocker.patch.object(cmd, "sleep")
+
+    responses.add(responses.GET, activity_url, open("staging_activities_closed.xml").read(), status=200)
+    responses.add(
+        responses.GET,
+        f"{baseurl}/staging/repository/{repo}",
+        open("staging_repository_transitioning.xml").read(),
+        status=200,
+    )
+    responses.add(responses.GET, activity_url, open("staging_activities_released.xml").read(), status=200)
+
+    cmd.release_staging_repos((repo,), False)
+
+    assert not [call for call in responses.calls if call.request.method == "POST"]
+    assert [call.request.url for call in responses.calls].count(activity_url) == 2
+
+
+@pytest.mark.xfail(strict=True, reason="release does not yet wait for a running promotion")
+@pytest.mark.datafiles(os.path.join(FIXTURE_DIR, "nexus"))
+def test_release_staging_repos_waits_on_already_transitioning(
+    datafiles, responses, mocker, nexus2_obj_create, mock_get_credentials
+):
+    """A promote refused as 'already transitioning' is waited on, not raised."""
+    os.chdir(str(datafiles))
+    responses.assert_all_requests_are_fired = False
+    baseurl = "http://nexus.localhost/service/local"
+    repo = "test-release-repo"
+    activity_url = f"{baseurl}/staging/repository/{repo}/activity"
+    transitioning_error = (
+        '{"errors":[{"id":"*","msg":"Unhandled: Staging repository is already transitioning: test-release-repo"}]}'
+    )
+
+    mocker.patch.object(cmd, "sleep")
+
+    responses.add(responses.GET, activity_url, open("staging_activities_closed.xml").read(), status=200)
+    responses.add(
+        responses.GET,
+        f"{baseurl}/staging/repository/{repo}",
+        open("staging_repository_closed.xml").read(),
+        status=200,
+    )
+    responses.add(responses.POST, f"{baseurl}/staging/bulk/promote", transitioning_error, status=500)
+    responses.add(responses.GET, activity_url, open("staging_activities_released.xml").read(), status=200)
+
+    cmd.release_staging_repos((repo,), False)
+
+    assert [call.request.url for call in responses.calls].count(activity_url) == 2
+
+
+@pytest.mark.datafiles(os.path.join(FIXTURE_DIR, "nexus"))
+def test_release_staging_repos_raises_on_other_error(
+    datafiles, responses, mocker, nexus2_obj_create, mock_get_credentials
+):
+    """Any other failed promote still raises."""
+    os.chdir(str(datafiles))
+    responses.assert_all_requests_are_fired = False
+    baseurl = "http://nexus.localhost/service/local"
+    repo = "test-release-repo"
+
+    mocker.patch.object(cmd, "sleep")
+
+    responses.add(
+        responses.GET,
+        f"{baseurl}/staging/repository/{repo}/activity",
+        open("staging_activities_closed.xml").read(),
+        status=200,
+    )
+    responses.add(
+        responses.GET,
+        f"{baseurl}/staging/repository/{repo}",
+        open("staging_repository_closed.xml").read(),
+        status=200,
+    )
+    responses.add(responses.POST, f"{baseurl}/staging/bulk/promote", '{"errors":[]}', status=500)
+
+    with pytest.raises(requests.HTTPError, match="Release failed"):
+        cmd.release_staging_repos((repo,), False)
+
+
 def test_release_cli_requires_repos(cli_runner, mocker):
     """``nexus release`` with no repository IDs is a usage error."""
     release = mocker.patch("lftools_uv.nexus.cmd.release_staging_repos")
