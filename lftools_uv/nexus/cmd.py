@@ -23,6 +23,8 @@ from typing import Any, cast
 
 import requests
 import yaml
+from defusedxml import DefusedXmlException
+from defusedxml import ElementTree as defused_et
 
 from lftools_uv import config
 from lftools_uv.nexus import Nexus, util
@@ -484,6 +486,22 @@ def find_release_time(events: list[et.Element]) -> str | None:
     return None
 
 
+def _is_transitioning(_nexus: Nexus, repo: str) -> bool:
+    """Return True while Nexus is still working on a staging repository."""
+    url = f"{_nexus.baseurl}/staging/repository/{repo}"
+    response = requests.get(url, auth=_nexus.auth, timeout=_RELEASE_REQUEST_TIMEOUT)
+    if response.status_code != 200:
+        raise requests.HTTPError(
+            f"Reading the state of {repo} failed with the following error:\n{response.status_code}: {response.text}"
+        )
+    try:
+        root = defused_et.fromstring(response.text)
+    except (et.ParseError, DefusedXmlException) as e:
+        raise requests.HTTPError(f"Failed to parse repository XML: {e}") from e
+    transitioning: str | None = root.findtext("transitioning")
+    return transitioning == "true"
+
+
 def release_staging_repos(repos: tuple[str, ...], verify: bool, nexus_url: str = "", max_wait: int = 60) -> None:
     """Release one or more staging repos.
 
@@ -496,6 +514,8 @@ def release_staging_repos(repos: tuple[str, ...], verify: bool, nexus_url: str =
     credentials = get_credentials(None, nexus_url)
     _nexus = Nexus(credentials["nexus"], credentials["user"], credentials["password"])
     to_release = []
+    # Repositories whose release had started when they were verified.
+    releasing: set[str] = set()
 
     for repo in repos:
         # Verify repo before releasing
@@ -552,7 +572,9 @@ def release_staging_repos(repos: tuple[str, ...], verify: bool, nexus_url: str =
         else:
             log.info("PASS: No rules have failed")
 
-        if len(successes) != 0:
+        # repositoryReleased can show before the release activity stops;
+        # skip only a finished release and wait on one still running.
+        if len(successes) != 0 and find_release_time(root.findall("./stagingActivity")) is not None:
             log.info("\n".join(map(str, successes)))
             log.info("Nothing to do: Repository already released")
             continue
@@ -566,6 +588,8 @@ def release_staging_repos(repos: tuple[str, ...], verify: bool, nexus_url: str =
 
         log.info(f"Successfully verified {str(repo)}")
         to_release.append(repo)
+        if len(successes) != 0:
+            releasing.add(repo)
 
     if not verify:
         log.info("running release")
@@ -575,16 +599,21 @@ def release_staging_repos(repos: tuple[str, ...], verify: bool, nexus_url: str =
             request_url = f"{_nexus.baseurl}/staging/bulk/promote"
             # Avoid logging full URL to prevent clear-text credential taint (CodeQL)
             log.debug("Releasing staging repository: %s", repo)
-            log.info(f"Requesting Nexus to release {repo}")
-
-            response = requests.post(request_url, json=data, auth=_nexus.auth, timeout=_RELEASE_REQUEST_TIMEOUT)
-
-            if response.status_code != 201:
-                raise requests.HTTPError(
-                    f"Release failed with the following error:\n{response.status_code}: {response.text}"
-                )
+            # A retried release can find an earlier run's promotion still in
+            # progress, and Nexus refuses a second promote of it with HTTP 500.
+            if repo in releasing or _is_transitioning(_nexus, repo):
+                log.info(f"An earlier run is already releasing {repo}")
             else:
-                log.info(f"Nexus is now working on releasing {str(repo)}")
+                log.info(f"Requesting Nexus to release {repo}")
+                response = requests.post(request_url, json=data, auth=_nexus.auth, timeout=_RELEASE_REQUEST_TIMEOUT)
+                if response.status_code == 500 and "already transitioning" in response.text:
+                    log.info(f"Another run is already releasing {repo}")
+                elif response.status_code != 201:
+                    raise requests.HTTPError(
+                        f"Release failed with the following error:\n{response.status_code}: {response.text}"
+                    )
+                else:
+                    log.info(f"Nexus is now working on releasing {str(repo)}")
 
             # Hang out until the repo is fully released
             log.info(f"Waiting for Nexus to complete releasing {str(repo)}")

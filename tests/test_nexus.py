@@ -74,6 +74,12 @@ def test_release_staging_repos(datafiles, responses, mocker, nexus2_obj_create, 
     mocker.patch.object(cmd, "sleep")
 
     responses.add(responses.GET, activity_url, closed_return, status=200)
+    responses.add(
+        responses.GET,
+        f"{baseurl}/staging/repository/{repos[0]}",
+        open("staging_repository_closed.xml").read(),
+        status=200,
+    )
     responses.add(responses.POST, request_url, status=201)
     # While checking for the "release" activity, we return once without it in
     # order to exercise the code for "if not released".
@@ -96,6 +102,9 @@ def test_release_staging_repos_skips_released(datafiles, responses, mocker, nexu
 
     responses.add(responses.GET, f"{baseurl}/staging/repository/A/activity", released_return, status=200)
     responses.add(responses.GET, f"{baseurl}/staging/repository/B/activity", closed_return, status=200)
+    responses.add(
+        responses.GET, f"{baseurl}/staging/repository/B", open("staging_repository_closed.xml").read(), status=200
+    )
     responses.add(responses.POST, request_url, status=201)
     responses.add(responses.GET, f"{baseurl}/staging/repository/B/activity", released_return, status=200)
 
@@ -123,7 +132,6 @@ def test_release_staging_repos_all_released(datafiles, responses, mocker, nexus2
     assert not [call for call in responses.calls if call.request.method == "POST"]
 
 
-@pytest.mark.xfail(strict=True, reason="release does not yet wait for a running promotion")
 @pytest.mark.datafiles(os.path.join(FIXTURE_DIR, "nexus"))
 def test_release_staging_repos_waits_when_transitioning(
     datafiles, responses, mocker, nexus2_obj_create, mock_get_credentials
@@ -152,7 +160,62 @@ def test_release_staging_repos_waits_when_transitioning(
     assert [call.request.url for call in responses.calls].count(activity_url) == 2
 
 
-@pytest.mark.xfail(strict=True, reason="release does not yet wait for a running promotion")
+@pytest.mark.datafiles(os.path.join(FIXTURE_DIR, "nexus"))
+def test_release_staging_repos_waits_for_unfinished_release(
+    datafiles, responses, mocker, nexus2_obj_create, mock_get_credentials
+):
+    """A release whose activity has not stopped is waited on, not skipped."""
+    os.chdir(str(datafiles))
+    responses.assert_all_requests_are_fired = False
+    baseurl = "http://nexus.localhost/service/local"
+    repo = "test-release-repo"
+    activity_url = f"{baseurl}/staging/repository/{repo}/activity"
+
+    mocker.patch.object(cmd, "sleep")
+
+    responses.add(responses.GET, activity_url, open("staging_activities_releasing.xml").read(), status=200)
+    responses.add(
+        responses.GET,
+        f"{baseurl}/staging/repository/{repo}",
+        open("staging_repository_transitioning.xml").read(),
+        status=200,
+    )
+    responses.add(responses.GET, activity_url, open("staging_activities_released.xml").read(), status=200)
+
+    cmd.release_staging_repos((repo,), False)
+
+    assert not [call for call in responses.calls if call.request.method == "POST"]
+    assert [call.request.url for call in responses.calls].count(activity_url) == 2
+
+
+@pytest.mark.datafiles(os.path.join(FIXTURE_DIR, "nexus"))
+def test_release_staging_repos_waits_for_release_finished_during_verify(
+    datafiles, responses, mocker, nexus2_obj_create, mock_get_credentials
+):
+    """A release seen running in verification is not promoted again once it finishes."""
+    os.chdir(str(datafiles))
+    responses.assert_all_requests_are_fired = False
+    baseurl = "http://nexus.localhost/service/local"
+    repo = "test-release-repo"
+    activity_url = f"{baseurl}/staging/repository/{repo}/activity"
+
+    mocker.patch.object(cmd, "sleep")
+
+    responses.add(responses.GET, activity_url, open("staging_activities_releasing.xml").read(), status=200)
+    responses.add(
+        responses.GET,
+        f"{baseurl}/staging/repository/{repo}",
+        open("staging_repository_closed.xml").read(),
+        status=200,
+    )
+    responses.add(responses.GET, activity_url, open("staging_activities_released.xml").read(), status=200)
+
+    cmd.release_staging_repos((repo,), False)
+
+    assert not [call for call in responses.calls if call.request.method == "POST"]
+    assert [call.request.url for call in responses.calls].count(activity_url) == 2
+
+
 @pytest.mark.datafiles(os.path.join(FIXTURE_DIR, "nexus"))
 def test_release_staging_repos_waits_on_already_transitioning(
     datafiles, responses, mocker, nexus2_obj_create, mock_get_credentials
@@ -182,6 +245,35 @@ def test_release_staging_repos_waits_on_already_transitioning(
     cmd.release_staging_repos((repo,), False)
 
     assert [call.request.url for call in responses.calls].count(activity_url) == 2
+
+
+@pytest.mark.datafiles(os.path.join(FIXTURE_DIR, "nexus"))
+def test_release_staging_repos_rejects_xml_entities(
+    datafiles, responses, mocker, nexus2_obj_create, mock_get_credentials
+):
+    """A repository state carrying XML entity declarations is refused."""
+    os.chdir(str(datafiles))
+    responses.assert_all_requests_are_fired = False
+    baseurl = "http://nexus.localhost/service/local"
+    repo = "test-release-repo"
+    entities = (
+        '<!DOCTYPE r [<!ENTITY a "true">]>'
+        "<stagingProfileRepository><transitioning>&a;</transitioning></stagingProfileRepository>"
+    )
+
+    mocker.patch.object(cmd, "sleep")
+
+    responses.add(
+        responses.GET,
+        f"{baseurl}/staging/repository/{repo}/activity",
+        open("staging_activities_closed.xml").read(),
+        status=200,
+    )
+    responses.add(responses.GET, f"{baseurl}/staging/repository/{repo}", entities, status=200)
+
+    with pytest.raises(requests.HTTPError, match="Failed to parse repository XML"):
+        cmd.release_staging_repos((repo,), False)
+    assert not [call for call in responses.calls if call.request.method == "POST"]
 
 
 @pytest.mark.datafiles(os.path.join(FIXTURE_DIR, "nexus"))
@@ -233,6 +325,9 @@ def test_release_staging_repos_gives_up(datafiles, responses, mocker, nexus2_obj
     sleep = mocker.patch.object(cmd, "sleep")
 
     responses.add(responses.GET, activity_url, open("staging_activities_closed.xml").read(), status=200)
+    responses.add(
+        responses.GET, f"{baseurl}/staging/repository/A", open("staging_repository_closed.xml").read(), status=200
+    )
     responses.add(responses.POST, f"{baseurl}/staging/bulk/promote", status=201)
     responses.add(responses.GET, activity_url, open("staging_activities_releasing.xml").read(), status=200)
 
@@ -253,13 +348,16 @@ def test_release_staging_repos_requests_time_out(datafiles, responses, mocker, n
     post = mocker.patch.object(cmd.requests, "post", wraps=requests.post)
 
     responses.add(responses.GET, activity_url, open("staging_activities_closed.xml").read(), status=200)
+    responses.add(
+        responses.GET, f"{baseurl}/staging/repository/A", open("staging_repository_closed.xml").read(), status=200
+    )
     responses.add(responses.POST, f"{baseurl}/staging/bulk/promote", status=201)
     responses.add(responses.GET, activity_url, open("staging_activities_released.xml").read(), status=200)
 
     cmd.release_staging_repos(("A",), False)
 
     staging_calls = [call for call in get.call_args_list + post.call_args_list if "/staging/" in call.args[0]]
-    assert len(staging_calls) == 3
+    assert len(staging_calls) == 4
     assert all(call.kwargs.get("timeout") for call in staging_calls)
 
 
@@ -274,6 +372,9 @@ def test_release_staging_repos_retries_slow_poll(datafiles, responses, mocker, n
     mocker.patch.object(cmd, "sleep")
 
     responses.add(responses.GET, activity_url, open("staging_activities_closed.xml").read(), status=200)
+    responses.add(
+        responses.GET, f"{baseurl}/staging/repository/A", open("staging_repository_closed.xml").read(), status=200
+    )
     responses.add(responses.POST, f"{baseurl}/staging/bulk/promote", status=201)
     responses.add(responses.GET, activity_url, body=requests.exceptions.ReadTimeout("slow"))
     responses.add(responses.GET, activity_url, open("staging_activities_released.xml").read(), status=200)

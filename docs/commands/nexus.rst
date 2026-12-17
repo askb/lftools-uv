@@ -127,6 +127,10 @@ release
 
 .. program-output:: lftools-uv nexus release --help
 
+When Nexus is still releasing a repository, for example because an earlier
+run gave up after ``--max-wait``, the command waits for that release to
+finish instead of requesting another one.
+
 While a settings.yaml file is still supported for ``nexus release`` commands,
 the preferred way to login is to use :ref:`lftools.ini <lftools-ini>`, and
 provide the server address using the ``--server`` option. It requires a
